@@ -4,6 +4,7 @@ from pyscf.neo.mole import Mole, M
 from pyscf.neo.hf import HF
 from pyscf.neo.ks import KS
 from pyscf.neo.cdft import CDFT
+from pyscf.neo.thermal import ThermalCDFT
 from pyscf.neo.grad import Gradients
 from pyscf.neo.hessian import Hessian
 from pyscf.neo.solvent import DDCOSMO
