@@ -31,6 +31,9 @@ The default extrapolator=None keeps ordinary scanner behavior for geometry
 optimization and single-point calculations.
 TD calculators predict only the underlying ground-state density; excitation
 amplitudes are computed by the ordinary TD solver at each geometry.
+
+Thermal CNEO is used when temperature (K) is given; its nuclear basis is
+scaled to temperature, on top of nuc_basis_scale if given.
 '''
 
 from contextlib import nullcontext
@@ -189,10 +192,16 @@ class Pyscf_NEO(Calculator):
                  force_unrestricted=False, # can force mf to be unrestricted
                  stable_opt=False,         # if check stability
                  extrapolator=None,        # SCF guess extrapolation during MD
+                 temperature=None,         # K; thermal CNEO (ThermalCDFT) if not None
+                 nuc_basis_scale=None,     # fixed nuclear basis exponent scale
                  **kwargs):
         Calculator.__init__(self, **kwargs)
         self.basis = basis
         self.nuc_basis = nuc_basis
+        self.temperature = temperature
+        self.nuc_basis_scale = nuc_basis_scale
+        if temperature is not None and efield is not None:
+            raise NotImplementedError('Thermal CNEO with an external electric field')
         self.charge = charge
         self.spin = spin
         self.quantum_nuc = quantum_nuc
@@ -257,18 +266,24 @@ class Pyscf_NEO(Calculator):
             else:
                 atom_pyscf.append(['%s' % symbol, tuple(positions[i])])
         mol = neo.M(atom=atom_pyscf, quantum_nuc=self.quantum_nuc, basis=self.basis,
-                    nuc_basis=self.nuc_basis, charge=self.charge, spin=self.spin)
+                    nuc_basis=self.nuc_basis, charge=self.charge, spin=self.spin,
+                    nuc_basis_scale=self.nuc_basis_scale)
         return mol
+
+    def _mf_class(self, mol, **kwargs):
+        if self.temperature is None:
+            return neo.CDFT(mol, **kwargs)
+        return neo.ThermalCDFT(mol, temperature=self.temperature, **kwargs)
 
     def create_mf(self, mol):
         if self.den_fit:
-            mf = neo.CDFT(mol, xc=self.xc, unrestricted=self.unrestricted,
-                          epc=self.epc).density_fit(auxbasis=self.den_fit_basis,
-                                                    df_ne=self.den_fit_ne,
-                                                    df_nn=self.den_fit_nn)
+            mf = self._mf_class(mol, xc=self.xc, unrestricted=self.unrestricted,
+                                epc=self.epc).density_fit(auxbasis=self.den_fit_basis,
+                                                          df_ne=self.den_fit_ne,
+                                                          df_nn=self.den_fit_nn)
         else:
-            mf = neo.CDFT(mol, xc=self.xc, unrestricted=self.unrestricted,
-                          epc=self.epc)
+            mf = self._mf_class(mol, xc=self.xc, unrestricted=self.unrestricted,
+                                epc=self.epc)
         if self.pcm_eps is not None and self.pcm_method is not None:
             mf = mf.PCM()
             mf.with_solvent.eps = self.pcm_eps
@@ -340,6 +355,8 @@ class Pyscf_TDNEO(Pyscf_NEO):
                  nstates=3,
                  is_davidson=True,
                  **kwargs):
+        if kwargs.get('temperature'):
+            raise NotImplementedError('Thermal CNEO-TDDFT forces')
         super().__init__(**kwargs)
         self.run_tda = False
         if not self.scanner_available:

@@ -82,6 +82,21 @@ def make_even_tempered_nuclear_basis(mol, atom_id, nuclear_basis=None,
     else:
         raise ValueError(f'Unsupported nuclear basis {nuclear_basis}')
 
+def scale_basis_exponents(basis, scale):
+    '''Return a copy of a basis in internal format with all exponents scaled'''
+    if scale <= 0:
+        raise ValueError(f'Basis exponent scale must be positive, got {scale}')
+    scaled = []
+    for shell in basis:
+        shell = list(shell)
+        for i in range(1, len(shell)):
+            if isinstance(shell[i], (list, tuple)):
+                prim = list(shell[i])
+                prim[0] *= scale
+                shell[i] = prim
+        scaled.append(shell)
+    return scaled
+
 def make_nuclear_basis(mol, atom_id, nuclear_basis=None):
     '''Resolve a named or generated nuclear basis for one quantum nucleus.'''
     return mol._get_nuclear_basis(atom_id, nuclear_basis)
@@ -153,11 +168,14 @@ class Mole(gto.Mole):
         self._n_quantum_nuc = 0 # Number of quantum nuclei
         self.mass = None # Masses of nuclei
         self.nuclear_basis = 'pb4d' # Name of nuclear basis
+        self.nuclear_basis_scale = None # Scale of nuclear basis exponents
+        self.nuclear_basis_temperature = None # Temperature (K) of nuclear basis
         self.mm_mol = None # QMMM support
         self.positron_charge = None
         self.positron_spin = None
         self._keys.update(['components', '_quantum_nuc', '_n_quantum_nuc',
-                           'mass','nuclear_basis', 'mm_mol',
+                           'mass','nuclear_basis', 'nuclear_basis_scale',
+                           'nuclear_basis_temperature', 'mm_mol',
                            'positron_charge', 'positron_spin'])
 
     # elec and nuc for backward compatibility
@@ -185,7 +203,8 @@ class Mole(gto.Mole):
 
     def build(self, dump_input=DUMPINPUT, parse_arg=ARGPARSE,
               quantum_nuc=None, nuc_basis=None, q_nuc_occ=None,
-              mm_mol=None, positron_charge=None, positron_spin=None, **kwargs):
+              mm_mol=None, positron_charge=None, positron_spin=None,
+              nuc_basis_scale=None, nuc_basis_temperature=None, **kwargs):
         '''assign which nuclei are treated quantum mechanically by quantum_nuc (list)
 
         Args:
@@ -193,6 +212,10 @@ class Mole(gto.Mole):
                 Which nuclei to treat quantum mechanically
             nuc_basis : str
                 Basis set for quantum nuclei
+            nuc_basis_scale : float or dict
+                Scale of nuclear basis exponents, or {atom_id: scale}
+            nuc_basis_temperature : float
+                Temperature (K) for thermal scaling of nuclear basis exponents
             q_nuc_occ : list
                 Fractional occupations for quantum nuclei
             mm_mol : Mole
@@ -227,6 +250,10 @@ class Mole(gto.Mole):
         # By default, use pb4d basis
         if nuc_basis is not None:
             self.nuclear_basis = nuc_basis
+        if nuc_basis_scale is not None:
+            self.nuclear_basis_scale = nuc_basis_scale
+        if nuc_basis_temperature is not None:
+            self.nuclear_basis_temperature = nuc_basis_temperature
 
         # QMMM mm mole from pyscf.qmmm.mm_mole.create_mm_mol
         if mm_mol is not None:
@@ -272,6 +299,27 @@ class Mole(gto.Mole):
         if dump_input and self.verbose > logger.NOTE:
             self.dump_input()
 
+        return self
+
+    def set_nuclear_basis_scale_(self, scale):
+        '''Rebuild nuclear components with basis exponents scaled by scale
+        (float or {atom_id: factor}), relative to the unscaled basis'''
+        self.nuclear_basis_scale = scale
+        return self._rebuild_nuclear_components()
+
+    def set_nuclear_basis_temperature_(self, temperature):
+        '''Rebuild nuclear components with thermally scaled basis exponents'''
+        self.nuclear_basis_temperature = temperature
+        return self._rebuild_nuclear_components()
+
+    def _rebuild_nuclear_components(self):
+        for i in range(self.natm):
+            key = f'n{i}'
+            if key in self.components:
+                nnuc = self.components[key].nnuc
+                self.components[key] = self._build_nuclear_mol(i, nnuc)
+        if self.symmetry:
+            self._build_symmetry_mc()
         return self
 
     def _build_symmetry_mc(self):
@@ -523,6 +571,13 @@ class Mole(gto.Mole):
         modified_atom[atom_id] = tuple(modified_atom[atom_id])
 
         basis = self._get_nuclear_basis(atom_id)
+        scale = self._get_nuclear_basis_scale(atom_id)
+        if scale != 1.0:
+            basis = scale_basis_exponents(basis, scale)
+        if self.nuclear_basis_temperature:
+            from pyscf.neo.thermal import thermal_scale_basis
+            mass = self.mass[atom_id] * nist.ATOMIC_MASS / nist.E_MASS
+            basis = thermal_scale_basis(basis, self.nuclear_basis_temperature, mass)
 
         # suppress "Warning: Basis not found for atom" in gto/mole.py
         with open(os.devnull, 'w') as devnull:
@@ -557,6 +612,15 @@ class Mole(gto.Mole):
         n_mol.atom_index = atom_id
         n_mol._keys.update(['super_mol', 'atom_index', 'nnuc'])
         return n_mol
+
+    def _get_nuclear_basis_scale(self, atom_id):
+        '''Exponent scaling factor for the basis of a quantum nucleus'''
+        scale = self.nuclear_basis_scale
+        if scale is None:
+            return 1.0
+        if isinstance(scale, dict):
+            return float(scale.get(atom_id, 1.0))
+        return float(scale)
 
     def _get_nuclear_basis(self, atom_id, nuclear_basis=None):
         '''Get basis set for quantum nucleus
